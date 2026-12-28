@@ -1,6 +1,6 @@
 # Prompt history
 
-This project was built with Claude (Anthropic) as an AI coding agent, in a single working session on December 28, 2026. Cloudflare's assignment asks for the prompt history, so it's below: Rahul's prompts word for word, then the plan the agent worked from and the follow-up direction.
+This project was built with Claude (Anthropic) as an AI coding agent, in two working sessions on December 28, 2026: one to build it, and one in Claude Code to deploy and test it. Cloudflare's assignment asks for the prompt history, so it's below: Rahul's prompts word for word, with what the agent did in response.
 
 ## Prompts
 
@@ -23,13 +23,31 @@ This project was built with Claude (Anthropic) as an AI coding agent, in a singl
    - Tests for inheritance, validation, evaluate/remediate consistency and output parsing.
    - A mock LLM mode for local development without Workers AI credentials.
 
+3. In Claude Code, with a handover file (`HANDOVER.md`, not committed) that the first session wrote to describe the project and the remaining steps:
+
+   > Read HANDOVER.md and complete the remaining tasks in order: install and test, push to github.com/rgathub/org-policy-agent, deploy with wrangler, verify the live app with real Workers AI, update README.md and PROMPTS.md, then commit and push. Ask me before anything destructive.
+
+   The agent asked one question along the way: GitHub had blocked the push because the commits carried a private email address, so should it rewrite the two unpushed commits or would Rahul change the GitHub setting? Rahul chose the option "Use noreply email (Recommended)". Rahul also approved the Wrangler login in the browser.
+
 ## Build log (agent steps)
+
+### Session 1: build
 
 - Read the Agents SDK skill and Workflows docs, then checked the installed `agents@0.38.1` type definitions for the `AgentWorkflow`, `runWorkflow` and `onWorkflow*` signatures instead of relying on memory.
 - Wrote `src/policy.ts` first, as a pure, testable engine, then `llm.ts`, `agent.ts`, `workflow.ts` and the Worker entry.
 - Ran `tsc`, then `wrangler dev` with `LLM_MODE=mock`, and exercised the flow over HTTP: chat → proposal (4 accounts affected, 2 failing) → approve in enforce mode → Workflow checked 4 accounts and remediated 2 → audit log recorded all three events. Invalid org ids are rejected with 400.
 - Changed the UI from a static-assets binding to an HTML module bundled into the Worker, which simplifies deployment.
 - Added Node test-runner tests (5 passing).
+
+### Session 2: deploy and test with real Workers AI
+
+- Ran the install, tests and typecheck, rewrote the author email on the two unpushed commits, pushed, and deployed with Wrangler.
+- Sent six prompts, three times each, to the live app. All 12 guardrail requests produced the right OU and rule, and unsupported requests were declined. Enforce and report-only rollouts ran to completion.
+- The same test exposed a bug the mock had hidden: chat replies were stubs such as "Certainly", and "Which accounts are out of compliance right now?" was answered "All", which was wrong. The prompt listed account names but no settings or compliance results.
+- Fixed the prompt in `src/llm.ts` to include each account's settings and computed compliance, with clearer instructions for the reply.
+- A re-test on the live app still gave 2 bad replies out of 21 (one "Certainly", one empty), so the agent added a check in code: the server writes the summary when a valid proposal comes with a stub reply, and otherwise retries once before asking the admin to rephrase.
+- After redeploying, all 42 replies in the final live run were complete and correct. Added two tests (7 passing).
+- Checked whether a rollout could start before its policy was saved, which would skip the first account. It didn't happen in 6 local and 18 live rollouts.
 
 ## Ideas for next iterations
 

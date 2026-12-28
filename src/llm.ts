@@ -1,5 +1,5 @@
 import type { Account, OrgUnit, Policy } from "./policy.ts";
-import { RULE_TYPES, describeRule } from "./policy.ts";
+import { RULE_TYPES, describeRule, effectivePolicies, evaluate } from "./policy.ts";
 
 export const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
@@ -13,7 +13,7 @@ export type ModelOutput = {
 const SCHEMA = {
   type: "object",
   properties: {
-    reply: { type: "string" },
+    reply: { type: "string", description: "One to three complete sentences shown to the admin in chat", minLength: 20 },
     proposal: {
       type: ["object", "null"],
       properties: {
@@ -35,7 +35,7 @@ const SCHEMA = {
   required: ["reply", "proposal"],
 };
 
-function systemPrompt(units: OrgUnit[], accounts: Account[], policies: Policy[]): string {
+export function systemPrompt(units: OrgUnit[], accounts: Account[], policies: Policy[]): string {
   const tree = units
     .map((u) => {
       const accs = accounts.filter((a) => a.ou === u.id).map((a) => a.name);
@@ -45,6 +45,17 @@ function systemPrompt(units: OrgUnit[], accounts: Account[], policies: Policy[])
   const pol = policies.length
     ? policies.map((p) => `- "${p.name}" on ou "${p.targetOu}": ${describeRule(p.rule)}`).join("\n")
     : "- none yet";
+  // Compliance is computed here, not by the model, so it only has to report it.
+  const status = accounts
+    .map((a) => {
+      const failed = effectivePolicies(units, policies, a)
+        .map((p) => ({ name: p.name, ...evaluate(p.rule, a.config) }))
+        .filter((c) => !c.compliant);
+      const c = a.config;
+      const settings = `public buckets: ${c.publicBuckets.join(", ") || "none"}; MFA ${c.mfaEnforced ? "enforced" : "not enforced"}; data in ${c.regions.join(", ")}; longest API token ${c.maxApiTokenTtlDays} days`;
+      return `- ${a.name}: ${failed.length ? `OUT OF COMPLIANCE with ${failed.map((f) => `"${f.name}" (${f.detail})`).join(", ")}` : "no violations"}. Settings: ${settings}`;
+    })
+    .join("\n");
   return `You are the policy assistant for a Cloudflare Organizations admin.
 The org is a tree of organizational units (OUs). A policy attached to an OU applies to every account under it.
 
@@ -53,6 +64,9 @@ ${tree}
 
 Active policies:
 ${pol}
+
+Account status (already checked against the active policies):
+${status}
 
 Supported rule types (use exactly these):
 - deny_public_buckets: no R2 bucket may have public access
@@ -65,8 +79,11 @@ When the admin asks for a guardrail, set "proposal" to {name, targetOu, rule} wh
 Pick the narrowest OU that matches what they asked for. Never invent OU ids or rule types.
 If the request is unclear or not supported, set proposal to null and ask a short clarifying question in "reply".
 Policies are never applied by you: the admin approves each proposal first. Say so briefly when you propose one.
-For questions about the org or existing policies, answer from the data above with proposal null.
-Keep "reply" under 60 words.`;
+For questions about the org, compliance or existing policies, answer from the data above with proposal null.
+Compliance is only measured against active policies. If asked who is out of compliance, name exactly the accounts marked OUT OF COMPLIANCE and why.
+If there are no active policies, say nothing is out of compliance because no policies are active yet, then mention risky settings worth a guardrail.
+"reply" is what the admin reads in chat: write one to three complete, friendly sentences, under 60 words. Never reply with a single word or fragment.
+When you propose a policy, "reply" must say what it does, which OU it covers, and that it needs the admin's approval.`;
 }
 
 export async function askModel(
@@ -83,13 +100,25 @@ export async function askModel(
     ...history.slice(-10),
     { role: "user", content: message },
   ];
-  const res = (await env.AI.run(MODEL as keyof AiModels, {
-    messages,
-    response_format: { type: "json_schema", json_schema: SCHEMA },
-    max_tokens: 400,
-    temperature: 0.2,
-  } as never)) as { response?: unknown };
-  return parseOutput(res.response);
+  const ask = async () => {
+    const res = (await env.AI.run(MODEL as keyof AiModels, {
+      messages,
+      response_format: { type: "json_schema", json_schema: SCHEMA },
+      max_tokens: 400,
+      temperature: 0.2,
+    } as never)) as { response?: unknown };
+    return parseOutput(res.response);
+  };
+  let out = await ask();
+  // The model occasionally answers a question with "" or "All". Retry once, then admit it.
+  if (!out.proposal && isStub(out.reply)) out = await ask();
+  if (!out.proposal && isStub(out.reply)) out.reply = "I couldn't put together a useful answer. Could you rephrase that?";
+  return out;
+}
+
+/** True for replies too short to mean anything, such as "" or "Certainly". */
+export function isStub(reply: string): boolean {
+  return reply.trim().split(/\s+/).length < 4;
 }
 
 export function parseOutput(raw: unknown): ModelOutput {

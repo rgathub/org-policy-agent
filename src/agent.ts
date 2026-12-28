@@ -1,5 +1,5 @@
 import { Agent } from "agents";
-import { askModel, type ChatTurn } from "./llm.ts";
+import { askModel, isStub, type ChatTurn } from "./llm.ts";
 import {
   accountsUnder,
   describeRule,
@@ -127,6 +127,8 @@ export class PolicyAgent extends Agent<Env, State> {
           wouldFail: targets.filter((a) => !evaluate(v.rule, a.config).compliant).length,
           createdAt: now(),
         };
+        if (isStub(reply))
+          reply = `I've proposed "${describeRule(v.rule)}" for ${ou.name}. It covers ${proposal.affected} accounts, ${proposal.wouldFail} of which would fail today, and needs your approval.`;
       }
     }
 

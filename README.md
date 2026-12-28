@@ -2,7 +2,7 @@
 
 An AI assistant for managing guardrails across an account hierarchy, modeled on Cloudflare Organizations and its upcoming Policies. You describe a guardrail in plain English. The assistant turns it into a structured policy, and you approve or reject it. A durable Workflow then rolls it out account by account, reporting drift and optionally fixing it.
 
-**Live demo:** _coming soon_
+**Live demo:** https://org-policy-agent.org-policy-agent.workers.dev
 
 Built for the optional assignment in Cloudflare's Principal Software Engineer (Organizations and Partners) application.
 
@@ -43,6 +43,7 @@ Worker (src/index.ts) ──getAgentByName──▶ PolicyAgent  (Agents SDK Age
 ## Design choices
 
 - **The model proposes; deterministic code decides.** `validateRule` rejects unknown rule types, regions and out-of-range values, and the agent checks the target OU exists. A hallucinated OU or rule shows up as an explanation in chat, never as a policy.
+- **Compliance is computed, not guessed.** The prompt includes each account's settings and its evaluated policy results, so the model reports compliance instead of inferring it. If a reply comes back empty or as a one-word stub, the server writes the proposal summary itself, or retries once.
 - **One Durable Object per org.** Each browser gets its own org id, which mirrors tenant isolation: no shared state between visitors, and per-org consistency without locks.
 - **One durable step per account.** Rollouts are idempotent per account and resume after failure. Remediation retries with exponential backoff.
 - **A small, typed rule set.** Four rule types: deny public buckets, require MFA, allowed regions, and maximum API token lifetime. Each has an evaluator and a remediator, and tests check that remediation always produces compliance.
@@ -53,7 +54,7 @@ Worker (src/index.ts) ──getAgentByName──▶ PolicyAgent  (Agents SDK Age
 npm install
 echo 'LLM_MODE=mock' > .dev.vars   # optional: run without Workers AI using a deterministic stand-in
 npm run dev                         # http://localhost:8787
-npm test                            # policy engine and output-parsing tests
+npm test                            # policy engine, prompt and model-output tests
 npm run typecheck
 npm run deploy                      # wrangler deploy
 ```

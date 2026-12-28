@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { accountsUnder, effectivePolicies, evaluate, remediate, seedOrg, validateRule } from "../src/policy.ts";
-import { parseOutput } from "../src/llm.ts";
+import { askModel, isStub, parseOutput, systemPrompt } from "../src/llm.ts";
 
 const { units, accounts } = seedOrg();
 
@@ -36,4 +36,29 @@ test("model output is parsed defensively", () => {
   assert.equal(parseOutput("not json at all").proposal, null);
   const out = parseOutput('Sure! {"reply":"ok","proposal":{"name":"x","targetOu":"eng","rule":{"type":"require_mfa"}}}');
   assert.equal(out.proposal?.targetOu, "eng");
+});
+
+test("the prompt gives the model computed compliance, not just account names", () => {
+  assert.doesNotMatch(systemPrompt(units, accounts, []), /^- .*: OUT OF COMPLIANCE/m);
+  const mfa = { id: "p", name: "Require MFA", targetOu: "eng", rule: { type: "require_mfa" }, createdAt: "", approvedBy: "admin" } as const;
+  const prompt = systemPrompt(units, accounts, [mfa]);
+  assert.match(prompt, /^- docs: OUT OF COMPLIANCE with "Require MFA"/m);
+  assert.match(prompt, /^- reseller-eu: no violations/m); // fails MFA too, but the policy is not inherited there
+});
+
+test("stub replies are detected and retried once", async () => {
+  assert.equal(isStub(""), true);
+  assert.equal(isStub("Certainly"), true);
+  assert.equal(isStub("No accounts are out of compliance."), false);
+
+  const fakeAi = (replies: string[]) => {
+    let calls = 0;
+    const AI = { run: async () => ({ response: { reply: replies[calls++], proposal: null } }) } as unknown as Ai;
+    return { AI, calls: () => calls };
+  };
+  const ok = fakeAi(["All", "No accounts are out of compliance."]);
+  assert.equal((await askModel(ok, units, accounts, [], [], "who?")).reply, "No accounts are out of compliance.");
+  const stuck = fakeAi(["", "All", "never reached"]);
+  assert.match((await askModel(stuck, units, accounts, [], [], "who?")).reply, /rephrase/);
+  assert.equal(stuck.calls(), 2);
 });
