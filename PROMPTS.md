@@ -39,6 +39,8 @@ This project was built with Claude (Anthropic) as an AI coding agent, in two wor
 
 6. > Fix all seven
 
+7. > create architecture.md
+
 ## Build log (agent steps)
 
 ### Session 1: build

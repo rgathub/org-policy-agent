@@ -33,6 +33,8 @@ Worker (src/index.ts) ──getAgentByName──▶ PolicyAgent  (Agents SDK Age
                                                 └ step.reportComplete()           → agent.onWorkflowComplete()
 ```
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the request flow, state, concurrency and failure handling.
+
 | Assignment component | Implementation |
 | --- | --- |
 | LLM | Llama 3.3 70B on Workers AI, with JSON-schema structured output |
@@ -72,6 +74,7 @@ npm run deploy                      # wrangler deploy
 | `public/index.html` | Single-file UI |
 | `test/policy.test.ts` | Policy engine, prompt and model-output tests |
 | `test/agent.test.ts` | Tests of `PolicyAgent` with overlapping requests, on a stubbed SDK base class |
+| `ARCHITECTURE.md` | How the pieces fit together, and why |
 | `PROMPTS.md` | Prompt history for the AI-assisted build |
 
 ## AI assistance
