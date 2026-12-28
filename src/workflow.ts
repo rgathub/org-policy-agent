@@ -23,7 +23,7 @@ export class RolloutWorkflow extends AgentWorkflow<PolicyAgent, Params, Progress
       });
 
       let fixed = false;
-      if (mode === "enforce" && !finding.compliant) {
+      if (mode === "enforce" && !finding.compliant && !finding.skipped) {
         fixed = await step.do(`remediate ${accountId}`, { retries: { limit: 3, delay: "1 second", backoff: "exponential" } }, async () =>
           Boolean(await this.agent.remediateAccount(policyId, accountId)),
         );

@@ -30,7 +30,7 @@ export type Rollout = {
   id: string;
   policyId: string;
   mode: "audit" | "enforce";
-  status: "running" | "complete" | "error";
+  status: "running" | "complete" | "error" | "stopped";
   checked: number;
   total: number;
   findings: Finding[];
@@ -50,6 +50,10 @@ export type State = {
   chat: ChatTurn[];
 };
 
+// Keep one org's state row, and the prompt built from it, to a bounded size.
+export const MAX_PROPOSALS = 10;
+export const MAX_POLICIES = 20;
+
 const now = () => new Date().toISOString();
 const id = (p: string) => `${p}_${crypto.randomUUID().slice(0, 8)}`;
 const json = (data: unknown, status = 200) =>
@@ -58,9 +62,21 @@ const json = (data: unknown, status = 200) =>
 /**
  * One PolicyAgent (a Durable Object) per org: it holds the org tree, policies,
  * pending proposals, rollout results, audit log and chat memory in its own storage.
+ *
+ * Other requests can run whenever a handler awaits something slow, such as the model or
+ * starting a Workflow. So handlers save what they decided before an await, and re-read
+ * this.state after it instead of writing back an old copy.
  */
 export class PolicyAgent extends Agent<Env, State> {
   initialState: State = { ...seedOrg(), policies: [], proposals: [], rollouts: [], audit: [], chat: [] };
+
+  /** Goes up on every reset, so work that was in flight can tell its org is gone. */
+  private resets = 0;
+
+  // The UI only uses HTTP. Without this, the SDK lets any WebSocket client replace the whole state.
+  shouldConnectionBeReadonly(): boolean {
+    return true;
+  }
 
   private log(actor: AuditEntry["actor"], text: string, s: State = this.state): AuditEntry[] {
     return [{ at: now(), actor, text }, ...s.audit].slice(0, 100);
@@ -81,10 +97,9 @@ export class PolicyAgent extends Agent<Env, State> {
         case "/reject":
           return json(this.reject(String(body.proposalId)));
         case "/detach":
-          return json(this.detach(String(body.policyId)));
+          return json(await this.detach(String(body.policyId)));
         case "/reset":
-          this.setState(this.initialState);
-          return json(this.view());
+          return json(await this.reset());
       }
       return json({ error: "not found" }, 404);
     } catch (err) {
@@ -105,8 +120,11 @@ export class PolicyAgent extends Agent<Env, State> {
 
   private async chat(message: string) {
     if (!message.trim()) throw new Error("empty message");
-    const s = this.state;
-    const out = await askModel(this.env, s.units, s.accounts, s.policies, s.chat, message);
+    const before = this.state;
+    const resets = this.resets;
+    const out = await askModel(this.env, before.units, before.accounts, before.policies, before.chat, message);
+    if (resets !== this.resets) throw new Error("the demo was reset before the assistant replied");
+    const s = this.state; // re-read: approvals and rollouts may have moved on while the model was thinking
     let reply = out.reply;
     let proposal: Proposal | null = null;
 
@@ -116,6 +134,8 @@ export class PolicyAgent extends Agent<Env, State> {
       const v = validateRule(out.proposal.rule);
       if (!ou) reply += ` (I couldn't match OU "${out.proposal.targetOu}", so nothing was proposed.)`;
       else if (!v.ok) reply += ` (Proposal rejected by validation: ${v.error}.)`;
+      else if (s.proposals.length >= MAX_PROPOSALS)
+        reply = `There are already ${MAX_PROPOSALS} proposals waiting. Approve or reject one, then ask again.`;
       else {
         const targets = accountsUnder(s.units, s.accounts, ou.id);
         proposal = {
@@ -127,7 +147,7 @@ export class PolicyAgent extends Agent<Env, State> {
           wouldFail: targets.filter((a) => !evaluate(v.rule, a.config).compliant).length,
           createdAt: now(),
         };
-        if (isStub(reply))
+        if (isStub(reply, 4))
           reply = `I've proposed "${describeRule(v.rule)}" for ${ou.name}. It covers ${proposal.affected} accounts, ${proposal.wouldFail} of which would fail today, and needs your approval.`;
       }
     }
@@ -152,6 +172,7 @@ export class PolicyAgent extends Agent<Env, State> {
     const s = this.state;
     const p = s.proposals.find((x) => x.id === proposalId);
     if (!p) throw new Error("proposal not found");
+    if (s.policies.length >= MAX_POLICIES) throw new Error(`only ${MAX_POLICIES} policies can be active; detach one first`);
     const policy: Policy = {
       id: id("pol"),
       name: p.name,
@@ -161,13 +182,8 @@ export class PolicyAgent extends Agent<Env, State> {
       approvedBy: "admin",
     };
     const targets = accountsUnder(s.units, s.accounts, p.targetOu).map((a) => a.id);
-    const rolloutId = await this.runWorkflow("ROLLOUT_WORKFLOW", {
-      policyId: policy.id,
-      accountIds: targets,
-      mode,
-    });
     const rollout: Rollout = {
-      id: rolloutId,
+      id: `wf_${crypto.randomUUID()}`,
       policyId: policy.id,
       mode,
       status: "running",
@@ -176,15 +192,50 @@ export class PolicyAgent extends Agent<Env, State> {
       findings: [],
       remediated: [],
     };
-    const cur = this.state;
+    // Save everything first: the proposal can't be approved twice, and the Workflow's
+    // first check always finds its policy.
     this.setState({
-      ...cur,
-      policies: [...cur.policies, policy],
-      proposals: cur.proposals.filter((x) => x.id !== proposalId),
-      rollouts: [rollout, ...cur.rollouts].slice(0, 20),
-      audit: this.log("admin", `Approved "${policy.name}" (${mode}) and started rollout to ${targets.length} accounts`, cur),
+      ...s,
+      policies: [...s.policies, policy],
+      proposals: s.proposals.filter((x) => x.id !== proposalId),
+      rollouts: [rollout, ...s.rollouts].slice(0, 20),
+      audit: this.log("admin", `Approved "${policy.name}" (${mode}) and started rollout to ${targets.length} accounts`),
     });
+    const resets = this.resets;
+    try {
+      await this.runWorkflow("ROLLOUT_WORKFLOW", { policyId: policy.id, accountIds: targets, mode }, { id: rollout.id });
+    } catch (err) {
+      await this.stopWorkflows([rollout.id]); // in case it was created before the failure
+      const cur = this.state;
+      // Put the proposal back, unless the policy was detached or the org reset meanwhile.
+      if (resets === this.resets && cur.policies.some((x) => x.id === policy.id))
+        this.setState({
+          ...cur,
+          policies: cur.policies.filter((x) => x.id !== policy.id),
+          proposals: [p, ...cur.proposals],
+          rollouts: cur.rollouts.filter((x) => x.id !== rollout.id),
+          audit: this.log("workflow", `Could not start the rollout of "${policy.name}", so it was not applied`),
+        });
+      throw err;
+    }
+    // A detach or reset that arrived while the Workflow was starting could not stop it yet.
+    if (resets !== this.resets || !this.state.policies.some((x) => x.id === policy.id)) await this.stopWorkflows([rollout.id]);
     return { policy, rollout };
+  }
+
+  /** Best effort: if one can't be stopped, its callbacks are ignored and its checks are skipped. */
+  private async stopWorkflows(ids: string[]) {
+    await Promise.all(
+      ids.map((x) => this.terminateWorkflow(x).catch((err) => console.warn(`could not stop workflow ${x}:`, err))),
+    );
+  }
+
+  private async reset() {
+    const running = this.state.rollouts.filter((r) => r.status === "running").map((r) => r.id);
+    this.resets++;
+    this.setState(this.initialState);
+    await this.stopWorkflows(running);
+    return this.view();
   }
 
   private reject(proposalId: string) {
@@ -199,15 +250,18 @@ export class PolicyAgent extends Agent<Env, State> {
     return { ok: true };
   }
 
-  private detach(policyId: string) {
+  private async detach(policyId: string) {
     const s = this.state;
     const p = s.policies.find((x) => x.id === policyId);
     if (!p) throw new Error("policy not found");
+    const running = s.rollouts.filter((r) => r.policyId === policyId && r.status === "running").map((r) => r.id);
     this.setState({
       ...s,
       policies: s.policies.filter((x) => x.id !== policyId),
-      audit: this.log("admin", `Detached policy "${p.name}" from ${p.targetOu}`),
+      rollouts: s.rollouts.map((r) => (running.includes(r.id) ? { ...r, status: "stopped" as const } : r)),
+      audit: this.log("admin", `Detached policy "${p.name}" from ${p.targetOu}${running.length ? " and stopped its rollout" : ""}`),
     });
+    await this.stopWorkflows(running);
     return { ok: true };
   }
 
@@ -217,7 +271,8 @@ export class PolicyAgent extends Agent<Env, State> {
     const s = this.state;
     const policy = s.policies.find((p) => p.id === policyId);
     const account = s.accounts.find((a) => a.id === accountId);
-    if (!policy || !account) return { accountId, policyId, compliant: true, detail: "skipped (policy or account removed)" };
+    if (!policy || !account)
+      return { accountId, policyId, compliant: false, skipped: true, detail: "not checked (policy or account removed)" };
     return { accountId, policyId, ...evaluate(policy.rule, account.config) };
   }
 
@@ -238,7 +293,7 @@ export class PolicyAgent extends Agent<Env, State> {
     this.setState({
       ...s,
       rollouts: s.rollouts.map((r) =>
-        r.id === workflowId && !r.findings.some((f) => f.accountId === p.finding.accountId)
+        r.id === workflowId && r.status === "running" && !r.findings.some((f) => f.accountId === p.finding.accountId)
           ? {
               ...r,
               checked: r.checked + 1,
@@ -254,24 +309,27 @@ export class PolicyAgent extends Agent<Env, State> {
     const r = result as { findings: Finding[]; remediated: string[] };
     const s = this.state;
     const ro = s.rollouts.find((x) => x.id === workflowId);
-    const policy = s.policies.find((p) => p.id === ro?.policyId);
-    const drift = r.findings.filter((f) => !f.compliant).length;
+    if (ro?.status !== "running") return; // stopped by a detach or reset
+    const policy = s.policies.find((p) => p.id === ro.policyId);
+    const checked = r.findings.filter((f) => !f.skipped).length;
+    const drift = r.findings.filter((f) => !f.compliant && !f.skipped).length;
     this.setState({
       ...s,
       rollouts: s.rollouts.map((x) =>
         x.id === workflowId
-          ? { ...x, status: "complete", checked: r.findings.length, findings: r.findings, remediated: r.remediated }
+          ? { ...x, status: "complete", checked, findings: r.findings, remediated: r.remediated }
           : x,
       ),
       audit: this.log(
         "workflow",
-        `Rollout of "${policy?.name ?? "policy"}" finished: ${r.findings.length} checked, ${drift} out of compliance, ${r.remediated.length} remediated`,
+        `Rollout of "${policy?.name ?? "policy"}" finished: ${checked} checked, ${drift} out of compliance, ${r.remediated.length} remediated`,
       ),
     });
   }
 
   async onWorkflowError(_name: string, workflowId: string, error: string) {
     const s = this.state;
+    if (!s.rollouts.some((x) => x.id === workflowId && x.status === "running")) return;
     this.setState({
       ...s,
       rollouts: s.rollouts.map((x) => (x.id === workflowId ? { ...x, status: "error", error } : x)),

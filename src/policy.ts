@@ -29,7 +29,7 @@ export type Policy = {
   approvedBy: string;
 };
 
-export type Finding = { accountId: string; policyId: string; compliant: boolean; detail: string };
+export type Finding = { accountId: string; policyId: string; compliant: boolean; detail: string; skipped?: boolean };
 
 export const RULE_TYPES = [
   "deny_public_buckets",

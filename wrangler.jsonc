@@ -12,5 +12,10 @@
   "workflows": [
     { "name": "org-policy-rollout", "binding": "ROLLOUT_WORKFLOW", "class_name": "RolloutWorkflow" }
   ],
+  // Requests per minute, per visitor IP.
+  "ratelimits": [
+    { "name": "WRITE_LIMITER", "namespace_id": "84568931", "simple": { "limit": 20, "period": 60 } },
+    { "name": "READ_LIMITER", "namespace_id": "84568932", "simple": { "limit": 200, "period": 60 } }
+  ],
   "observability": { "enabled": true }
 }

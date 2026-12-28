@@ -111,14 +111,19 @@ export async function askModel(
   };
   let out = await ask();
   // The model occasionally answers a question with "" or "All". Retry once, then admit it.
-  if (!out.proposal && isStub(out.reply)) out = await ask();
-  if (!out.proposal && isStub(out.reply)) out.reply = "I couldn't put together a useful answer. Could you rephrase that?";
+  if (!out.proposal && isStub(out.reply, 2)) out = await ask();
+  if (!out.proposal && isStub(out.reply, 2)) out.reply = "I couldn't put together a useful answer. Could you rephrase that?";
   return out;
 }
 
-/** True for replies too short to mean anything, such as "" or "Certainly". */
-export function isStub(reply: string): boolean {
-  return reply.trim().split(/\s+/).length < 4;
+/**
+ * True for replies too short to mean anything, such as "" or "Certainly".
+ * Words are only counted in ASCII text, since some languages don't put spaces between them.
+ */
+export function isStub(reply: string, minWords: number): boolean {
+  const text = reply.trim();
+  if (!text) return true;
+  return /^[\x20-\x7e\s]*$/.test(text) && text.split(/\s+/).length < minWords;
 }
 
 export function parseOutput(raw: unknown): ModelOutput {

@@ -47,9 +47,11 @@ test("the prompt gives the model computed compliance, not just account names", (
 });
 
 test("stub replies are detected and retried once", async () => {
-  assert.equal(isStub(""), true);
-  assert.equal(isStub("Certainly"), true);
-  assert.equal(isStub("No accounts are out of compliance."), false);
+  assert.equal(isStub("", 2), true);
+  assert.equal(isStub("Certainly", 2), true);
+  assert.equal(isStub("docs and reseller-eu.", 2), false); // short but a real answer
+  assert.equal(isStub("すべて準拠しています", 2), false); // no spaces between words
+  assert.equal(isStub("Limited to US", 4), true); // too thin to describe a proposal
 
   const fakeAi = (replies: string[]) => {
     let calls = 0;

@@ -44,8 +44,9 @@ Worker (src/index.ts) ──getAgentByName──▶ PolicyAgent  (Agents SDK Age
 
 - **The model proposes; deterministic code decides.** `validateRule` rejects unknown rule types, regions and out-of-range values, and the agent checks the target OU exists. A hallucinated OU or rule shows up as an explanation in chat, never as a policy.
 - **Compliance is computed, not guessed.** The prompt includes each account's settings and its evaluated policy results, so the model reports compliance instead of inferring it. If a reply comes back empty or as a one-word stub, the server writes the proposal summary itself, or retries once.
-- **One Durable Object per org.** Each browser gets its own org id, which mirrors tenant isolation: no shared state between visitors, and per-org consistency without locks.
+- **One Durable Object per org.** Each browser gets its own org id, which mirrors tenant isolation: no shared state between visitors. Requests to one org can still overlap while the agent waits on the model or on a Workflow starting, so handlers save their decision before waiting and re-read state afterwards.
 - **One durable step per account.** Rollouts are idempotent per account and resume after failure. Remediation retries with exponential backoff.
+- **Limits for a public demo.** Each visitor IP gets 20 writes and 200 reads a minute through Workers rate limiting, which counts per Cloudflare location and with a short delay. It stops sustained use, but a quick burst can get through. An org can hold 10 pending proposals and 20 active policies. WebSocket connections are refused, because the UI only uses HTTP and the Agents SDK would otherwise let a client write state directly.
 - **A small, typed rule set.** Four rule types: deny public buckets, require MFA, allowed regions, and maximum API token lifetime. Each has an evaluator and a remediator, and tests check that remediation always produces compliance.
 
 ## Run it
@@ -54,7 +55,7 @@ Worker (src/index.ts) ──getAgentByName──▶ PolicyAgent  (Agents SDK Age
 npm install
 echo 'LLM_MODE=mock' > .dev.vars   # optional: run without Workers AI using a deterministic stand-in
 npm run dev                         # http://localhost:8787
-npm test                            # policy engine, prompt and model-output tests
+npm test                            # policy engine, model output and overlapping requests (Node 22.15+)
 npm run typecheck
 npm run deploy                      # wrangler deploy
 ```
@@ -69,7 +70,8 @@ npm run deploy                      # wrangler deploy
 | `src/llm.ts` | Prompt, JSON schema, Workers AI call, defensive parsing, local mock |
 | `src/policy.ts` | Org model, inheritance, rule validation, evaluation, remediation, seed data |
 | `public/index.html` | Single-file UI |
-| `test/policy.test.ts` | Node test runner tests |
+| `test/policy.test.ts` | Policy engine, prompt and model-output tests |
+| `test/agent.test.ts` | Tests of `PolicyAgent` with overlapping requests, on a stubbed SDK base class |
 | `PROMPTS.md` | Prompt history for the AI-assisted build |
 
 ## AI assistance

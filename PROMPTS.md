@@ -29,6 +29,16 @@ This project was built with Claude (Anthropic) as an AI coding agent, in two wor
 
    The agent asked one question along the way: GitHub had blocked the push because the commits carried a private email address, so should it rewrite the two unpushed commits or would Rahul change the GitHub setting? Rahul chose the option "Use noreply email (Recommended)". Rahul also approved the Wrangler login in the browser.
 
+4. > delete the backup branch and the zip
+
+   Housekeeping: a local copy of the original commits, and the zip the project arrived in.
+
+5. > do a code review with sonnet as a subagent
+
+   A second model (Claude Sonnet) reviewed the whole app without being told what the first agent thought of it. The agent then reproduced the main findings before reporting them, and offered to fix all seven, redeploy and push.
+
+6. > Fix all seven
+
 ## Build log (agent steps)
 
 ### Session 1: build
@@ -48,6 +58,22 @@ This project was built with Claude (Anthropic) as an AI coding agent, in two wor
 - A re-test on the live app still gave 2 bad replies out of 21 (one "Certainly", one empty), so the agent added a check in code: the server writes the summary when a valid proposal comes with a stub reply, and otherwise retries once before asking the admin to rephrase.
 - After redeploying, all 42 replies in the final live run were complete and correct. Added two tests (7 passing).
 - Checked whether a rollout could start before its policy was saved, which would skip the first account. It didn't happen in 6 local and 18 live rollouts.
+
+### Code review and fixes
+
+The review found these problems, all now fixed:
+
+1. A chat reply wrote back the state from before the model call, erasing any approval or rollout made while it was thinking. The agent now re-reads state after the call.
+2. The Agents SDK accepts state updates over WebSocket by default, so a client that knew an org id could rewrite its policies and audit log. The Worker now refuses WebSockets, and the agent marks connections read-only.
+3. Approving started the Workflow before saving the policy, and left the proposal pending meanwhile. Everything is now saved first, and undone if the Workflow fails to start.
+4. Detaching a policy mid-rollout reported the unchecked accounts as compliant. Detach and reset now stop the Workflow, and skipped accounts are no longer counted as checked.
+5. There were no usage limits. Added per-IP rate limits and caps on proposals and policies.
+6. The stub-reply check from session 2 rejected correct short answers. It now only rejects empty or one-word answers.
+7. In the UI, one failed refresh stopped rollout progress, and example prompts could be sent while a reply was pending.
+
+Added nine tests that run the real `PolicyAgent` with overlapping requests (16 tests in total). Eight of them fail on the old code. The ninth covers a rollout that fails to start, which the old code already handled.
+
+The first live check after deploying still showed bugs 1 and 3. The rollout ids showed that some Durable Objects were still running the old version, and every run on the new version was correct.
 
 ## Ideas for next iterations
 

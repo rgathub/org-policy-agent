@@ -151,9 +151,9 @@
     $("#rollouts").innerHTML = s.rollouts.length ? s.rollouts.map((r) => {
       const pol = s.policies.find((p) => p.id === r.policyId);
       const pct = r.total ? Math.round((r.checked / r.total) * 100) : 100;
-      const drift = r.findings.filter((f) => !f.compliant);
+      const drift = r.findings.filter((f) => !f.compliant && !f.skipped);
       const acct = (id) => s.accounts.find((a) => a.id === id)?.name ?? id;
-      const tag = r.status === "running" ? `<span class="tag run">running</span>` : r.status === "error" ? `<span class="tag bad">error</span>` : `<span class="tag ok">done</span>`;
+      const tag = r.status === "running" ? `<span class="tag run">running</span>` : r.status === "error" ? `<span class="tag bad">error</span>` : r.status === "stopped" ? `<span class="tag">stopped</span>` : `<span class="tag ok">done</span>`;
       return `<div class="card"><b>${esc(pol?.name ?? "Detached policy")}</b> ${tag} <span class="meta">${r.mode === "enforce" ? "remediate" : "report only"}</span>
         <div class="bar"><div style="width:${pct}%"></div></div>
         <div class="meta">${r.checked}/${r.total} accounts checked · ${drift.length} drifted · ${r.remediated.length} fixed</div>
@@ -170,13 +170,20 @@
     $("#audit").innerHTML = s.audit.length ? s.audit.map((a) => `<div><span class="who">${esc(a.actor)}</span>${esc(a.text)} <span class="meta">${new Date(a.at).toLocaleTimeString()}</span></div>`).join("") : `<div class="empty">Every proposal, approval and rollout is recorded here.</div>`;
 
     clearTimeout(timer);
-    if (s.rollouts.some((r) => r.status === "running")) timer = setTimeout(refresh, 1200);
+    if (s.rollouts.some((r) => r.status === "running")) timer = setTimeout(poll, 1200);
   }
 
   async function refresh() { state = await api("/state"); render(); }
 
+  // Keep polling through a failed request, or a running rollout would look stuck.
+  async function poll() {
+    try { await refresh(); } catch { clearTimeout(timer); timer = setTimeout(poll, 5000); }
+  }
+
+  let sending = false;
   async function send(text) {
-    if (!text.trim()) return;
+    if (sending || !text.trim()) return;
+    sending = true;
     $("#input").value = "";
     $("#send").disabled = true;
     addMsg("user", text);
@@ -186,8 +193,11 @@
       thinking.textContent = r.reply;
       await refresh();
     } catch (e) { thinking.textContent = "Error: " + e.message; }
+    sending = false;
     $("#send").disabled = false;
   }
+
+  const acting = new Set(); // render() replaces the buttons, so "disabled" alone doesn't stop a second click
 
   $("#form").addEventListener("submit", (e) => { e.preventDefault(); send($("#input").value); });
   $("#examples").innerHTML = EXAMPLES.map((x) => `<button class="chip">${esc(x)}</button>`).join("");
@@ -195,14 +205,17 @@
   $("#side").addEventListener("click", async (e) => {
     const b = e.target.closest("button[data-act]");
     if (!b) return;
-    b.disabled = true;
     const { act, id } = b.dataset;
+    if (acting.has(id)) return;
+    acting.add(id);
+    b.disabled = true;
     try {
       if (act === "reject") await api("/reject", { proposalId: id });
       else if (act === "detach") await api("/detach", { policyId: id });
       else await api("/approve", { proposalId: id, mode: act });
       await refresh();
     } catch (err) { alert(err.message); b.disabled = false; }
+    acting.delete(id);
   });
   $("#reset").addEventListener("click", async () => {
     state = await api("/reset", {});
