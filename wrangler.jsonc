@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "org-policy-agent",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "ai": { "binding": "AI" },
+  "durable_objects": {
+    "bindings": [{ "name": "PolicyAgent", "class_name": "PolicyAgent" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PolicyAgent"] }],
+  "workflows": [
+    { "name": "org-policy-rollout", "binding": "ROLLOUT_WORKFLOW", "class_name": "RolloutWorkflow" }
+  ],
+  "observability": { "enabled": true }
+}

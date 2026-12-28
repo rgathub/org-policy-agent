@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Org Policy Assistant</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #fff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e4e2dc;
+    --accent: #e8590c; --ok: #2b8a3e; --bad: #c92a2a; --warn: #b26b00; --soft: #fbf1ea;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; color: var(--ink); background: var(--bg); }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 17px; margin: 0; }
+  header p { margin: 0; color: var(--muted); }
+  header button { margin-left: auto; }
+  main { display: grid; grid-template-columns: minmax(320px, 420px) 1fr; gap: 16px; padding: 16px 24px; height: calc(100vh - 58px); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+  #chat { display: flex; flex-direction: column; min-height: 0; }
+  #log { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 92%; padding: 9px 12px; border-radius: 10px; white-space: pre-wrap; }
+  .user { align-self: flex-end; background: var(--ink); color: #fff; }
+  .assistant { align-self: flex-start; background: #f0efea; }
+  .hint { color: var(--muted); font-size: 13px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 4px 10px; cursor: pointer; font-size: 12.5px; }
+  .chip:hover { border-color: var(--accent); }
+  form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
+  input[type=text] { flex: 1; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+  button { font: inherit; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  #side { overflow: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-content: start; min-height: 0; }
+  #side section { padding: 14px 16px; }
+  .wide { grid-column: 1 / -1; }
+  .ou { margin: 2px 0; }
+  .ou-name { font-weight: 600; }
+  .ou-id { font: 11.5px var(--mono); color: var(--muted); }
+  .acct { display: flex; align-items: center; gap: 8px; padding: 3px 0 3px 0; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .acct small { color: var(--muted); }
+  .tag { font-size: 11.5px; padding: 1px 7px; border-radius: 999px; }
+  .tag.ok { background: #e6f4ea; color: var(--ok); }
+  .tag.bad { background: #fdecec; color: var(--bad); }
+  .tag.run { background: var(--soft); color: var(--accent); }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  .card.proposal { border-color: var(--accent); background: var(--soft); }
+  .card .row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .meta { color: var(--muted); font-size: 12.5px; }
+  .bar { height: 6px; background: #eee; border-radius: 3px; overflow: hidden; margin: 6px 0; }
+  .bar > div { height: 100%; background: var(--accent); transition: width .4s; }
+  ul.findings { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; }
+  .audit div { font-size: 12.5px; padding: 4px 0; border-bottom: 1px dashed var(--line); }
+  .audit .who { font: 11px var(--mono); color: var(--accent); margin-right: 6px; }
+  .empty { color: var(--muted); font-size: 13px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } #side { grid-template-columns: 1fr; } #log { max-height: 50vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Org Policy Assistant</h1>
+  <p>Describe a guardrail in plain English. The assistant proposes a policy; you approve it; a Workflow rolls it out.</p>
+  <button id="reset" title="Start over with the sample org">Reset demo</button>
+</header>
+<main>
+  <section id="chat">
+    <div id="log">
+      <div class="msg assistant">Hi. I manage policies for the sample org on the right. Try one of these:</div>
+      <div class="chips" id="examples"></div>
+    </div>
+    <form id="form"><input id="input" type="text" autocomplete="off" placeholder="e.g. Block public buckets for everything under Engineering" /><button class="primary" id="send">Send</button></form>
+  </section>
+  <div id="side">
+    <section class="wide"><h2>Pending proposals</h2><div id="proposals"></div></section>
+    <section><h2>Organization</h2><div id="tree"></div></section>
+    <section><h2>Rollouts</h2><div id="rollouts"></div></section>
+    <section><h2>Active policies</h2><div id="policies"></div></section>
+    <section class="audit"><h2>Audit log</h2><div id="audit"></div></section>
+  </div>
+</main>
+<script>
+  const EXAMPLES = [
+    "Block public R2 buckets for everything under Engineering",
+    "Require MFA for the whole company",
+    "Finance data must stay in the US",
+    "API tokens in Platform should expire within 30 days",
+    "Which accounts are out of compliance right now?",
+  ];
+  let org;
+  try { org = localStorage.getItem("org-id"); } catch {}
+  if (!org) { org = "org-" + crypto.randomUUID().slice(0, 12); try { localStorage.setItem("org-id", org); } catch {} }
+
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  let state = null, timer = null;
+
+  async function api(path, body) {
+    const res = await fetch(`/api${path}?org=${org}`, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    return data;
+  }
+
+  function addMsg(role, text) {
+    const d = document.createElement("div");
+    d.className = `msg ${role}`;
+    d.textContent = text;
+    $("#log").appendChild(d);
+    $("#log").scrollTop = 1e9;
+    return d;
+  }
+
+  function ruleText(r) {
+    return { deny_public_buckets: "Deny public R2 buckets", require_mfa: "Require MFA for all members",
+      allowed_regions: `Keep data in: ${(r.regions || []).join(", ")}`, max_api_token_ttl_days: `API tokens expire within ${r.days} days` }[r.type];
+  }
+  const ouName = (id) => state.units.find((u) => u.id === id)?.name ?? id;
+
+  function render() {
+    const s = state;
+    // Org tree
+    const kids = (p) => s.units.filter((u) => u.parent === p);
+    const drawOu = (u, depth) => {
+      const accs = s.accounts.filter((a) => a.ou === u.id).map((a) => {
+        const bad = a.effective.filter((c) => !c.compliant);
+        const color = a.effective.length === 0 ? "#bbb" : bad.length ? "var(--bad)" : "var(--ok)";
+        const title = a.effective.map((c) => `${c.compliant ? "OK" : "FAIL"} ${c.policy}: ${c.detail}`).join("\n") || "No policies apply";
+        return `<div class="acct" style="padding-left:${depth * 16 + 12}px" title="${esc(title)}"><span class="dot" style="background:${color}"></span>${esc(a.name)} <small>${bad.length ? esc(bad.map((c) => c.detail).join("; ")) : a.effective.length ? "compliant" : ""}</small></div>`;
+      }).join("");
+      return `<div class="ou" style="padding-left:${depth * 16}px"><span class="ou-name">${esc(u.name)}</span> <span class="ou-id">${esc(u.id)}</span></div>${accs}${kids(u.id).map((k) => drawOu(k, depth + 1)).join("")}`;
+    };
+    $("#tree").innerHTML = kids(null).map((u) => drawOu(u, 0)).join("");
+
+    // Proposals
+    $("#proposals").innerHTML = s.proposals.length ? s.proposals.map((p) => `
+      <div class="card proposal">
+        <b>${esc(p.name)}</b> on <b>${esc(ouName(p.targetOu))}</b> <span class="ou-id">${esc(p.targetOu)}</span><br/>
+        ${esc(ruleText(p.rule))}
+        <div class="meta">Applies to ${p.affected} account${p.affected === 1 ? "" : "s"}; ${p.wouldFail} would be out of compliance today.</div>
+        <div class="row">
+          <button class="primary" data-act="enforce" data-id="${p.id}">Approve and remediate</button>
+          <button data-act="audit" data-id="${p.id}">Approve, report only</button>
+          <button data-act="reject" data-id="${p.id}">Reject</button>
+        </div>
+      </div>`).join("") : `<div class="empty">Nothing waiting. Ask for a guardrail in the chat.</div>`;
+
+    // Rollouts
+    $("#rollouts").innerHTML = s.rollouts.length ? s.rollouts.map((r) => {
+      const pol = s.policies.find((p) => p.id === r.policyId);
+      const pct = r.total ? Math.round((r.checked / r.total) * 100) : 100;
+      const drift = r.findings.filter((f) => !f.compliant);
+      const acct = (id) => s.accounts.find((a) => a.id === id)?.name ?? id;
+      const tag = r.status === "running" ? `<span class="tag run">running</span>` : r.status === "error" ? `<span class="tag bad">error</span>` : `<span class="tag ok">done</span>`;
+      return `<div class="card"><b>${esc(pol?.name ?? "Detached policy")}</b> ${tag} <span class="meta">${r.mode === "enforce" ? "remediate" : "report only"}</span>
+        <div class="bar"><div style="width:${pct}%"></div></div>
+        <div class="meta">${r.checked}/${r.total} accounts checked · ${drift.length} drifted · ${r.remediated.length} fixed</div>
+        ${drift.length ? `<ul class="findings">${drift.map((f) => `<li>${esc(acct(f.accountId))}: ${esc(f.detail)}${r.remediated.includes(f.accountId) ? " → fixed" : ""}</li>`).join("")}</ul>` : ""}
+        ${r.error ? `<div class="meta" style="color:var(--bad)">${esc(r.error)}</div>` : ""}</div>`;
+    }).join("") : `<div class="empty">Approved policies roll out here, one account per durable step.</div>`;
+
+    // Policies
+    $("#policies").innerHTML = s.policies.length ? s.policies.map((p) => `
+      <div class="card"><b>${esc(p.name)}</b> on ${esc(ouName(p.targetOu))}<div class="meta">${esc(ruleText(p.rule))}</div>
+      <div class="row"><button data-act="detach" data-id="${p.id}">Detach</button></div></div>`).join("") : `<div class="empty">No policies attached.</div>`;
+
+    // Audit
+    $("#audit").innerHTML = s.audit.length ? s.audit.map((a) => `<div><span class="who">${esc(a.actor)}</span>${esc(a.text)} <span class="meta">${new Date(a.at).toLocaleTimeString()}</span></div>`).join("") : `<div class="empty">Every proposal, approval and rollout is recorded here.</div>`;
+
+    clearTimeout(timer);
+    if (s.rollouts.some((r) => r.status === "running")) timer = setTimeout(refresh, 1200);
+  }
+
+  async function refresh() { state = await api("/state"); render(); }
+
+  async function send(text) {
+    if (!text.trim()) return;
+    $("#input").value = "";
+    $("#send").disabled = true;
+    addMsg("user", text);
+    const thinking = addMsg("assistant", "…");
+    try {
+      const r = await api("/chat", { message: text });
+      thinking.textContent = r.reply;
+      await refresh();
+    } catch (e) { thinking.textContent = "Error: " + e.message; }
+    $("#send").disabled = false;
+  }
+
+  $("#form").addEventListener("submit", (e) => { e.preventDefault(); send($("#input").value); });
+  $("#examples").innerHTML = EXAMPLES.map((x) => `<button class="chip">${esc(x)}</button>`).join("");
+  $("#examples").addEventListener("click", (e) => { if (e.target.classList.contains("chip")) send(e.target.textContent); });
+  $("#side").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-act]");
+    if (!b) return;
+    b.disabled = true;
+    const { act, id } = b.dataset;
+    try {
+      if (act === "reject") await api("/reject", { proposalId: id });
+      else if (act === "detach") await api("/detach", { policyId: id });
+      else await api("/approve", { proposalId: id, mode: act });
+      await refresh();
+    } catch (err) { alert(err.message); b.disabled = false; }
+  });
+  $("#reset").addEventListener("click", async () => {
+    state = await api("/reset", {});
+    document.querySelectorAll(".msg:not(:first-child)").forEach((m) => m.remove());
+    render();
+  });
+
+  // Restore chat memory from the agent's stored history.
+  refresh().then(() => state.chat.forEach((t) => addMsg(t.role, t.content))).catch((e) => addMsg("assistant", "Error: " + e.message));
+</script>
+</body>
+</html>
